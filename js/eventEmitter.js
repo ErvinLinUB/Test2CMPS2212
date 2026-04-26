@@ -38,7 +38,8 @@
 export function createEventEmitter() {
   // TODO (1): create the private listeners store here.
   //           It should be an object mapping event name → array of listeners.
-
+  
+    const listeners = {};
 
   function on(eventName, listener) {
     // TODO (2):
@@ -47,6 +48,13 @@ export function createEventEmitter() {
     //   - Validate that `listener` is a function; otherwise throw a
     //     TypeError with a clear message (fail loud, fail early).
 
+    if (typeof listener !== 'function') {
+      throw new TypeError(`on(): listener for "${eventName}" must be a function.`);
+    }
+    if (!listeners[eventName]) {
+      listeners[eventName] = [];
+    }
+    listeners[eventName].push(listener);
   }
 
   function off(eventName, listener) {
@@ -56,6 +64,9 @@ export function createEventEmitter() {
     //   - Do not mutate the array in place in a way that breaks a
     //     concurrent `emit` iteration — filter into a new array instead.
 
+    if (!listeners[eventName]) return;
+    // Filter into a new array so any in-progress emit iteration is not broken
+    listeners[eventName] = listeners[eventName].filter(fn => fn !== listener);    
   }
 
   function emit(eventName, payload) {
@@ -65,6 +76,18 @@ export function createEventEmitter() {
     //   - Wrap each call in a try/catch so one bad listener does not
     //     break the others. Log errors with console.error.
 
+    if (!listeners[eventName] || listeners[eventName].length === 0) return;
+
+    // Snapshot the array before iterating so any off() calls inside a
+    // listener do not affect the current emit pass
+    const snapshot = listeners[eventName].slice();
+    snapshot.forEach(fn => {
+      try {
+        fn(payload);
+      } catch (err) {
+        console.error(`emit(): listener error on "${eventName}":`, err);
+      }
+    });    
   }
 
   // Public interface — factory return value. Notice how the internal

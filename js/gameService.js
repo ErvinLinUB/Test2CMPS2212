@@ -131,6 +131,15 @@ export function createGameService(eventBus) {
     //   - Swap each element with a random earlier element (inclusive).
     //   - Return the shuffled clone.
 
+    const clone = arr.slice();
+    for (let i = clone.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      // Swap clone[i] and clone[j]
+      const temp = clone[i];
+      clone[i]   = clone[j];
+      clone[j]   = temp;
+    }
+    return clone;
   }
 
   /**
@@ -145,6 +154,16 @@ export function createGameService(eventBus) {
     //   - `id` is the card's index in the final shuffled array.
     //   - Return the resulting array.
 
+    // Each symbol duplicated to create pairs
+    const doubled  = SYMBOLS.flatMap(symbol => [symbol, symbol]);
+    const shuffled = shuffle(doubled);
+
+    return shuffled.map((symbol, index) => ({
+      id:        index,
+      symbol,
+      isFlipped: false,
+      isMatched: false,
+    }));
   }
 
   /**
@@ -154,6 +173,7 @@ export function createGameService(eventBus) {
   function getCardById(id) {
     // TODO (3): find and return the card with matching id, or undefined.
 
+    return state.cards.find(card => card.id === id);
   }
 
   // -------------------------------------------------------------------------
@@ -168,12 +188,22 @@ export function createGameService(eventBus) {
     //       * emits 'game:timerTick' with { elapsedSeconds }
     //   - Store the interval id in state.timerId.
 
+    if (state.timerId !== null) return; // Guard against double-start
+
+    state.timerId = setInterval(() => {
+      state.elapsedSeconds += 1;
+      eventBus.emit('game:timerTick', { elapsedSeconds: state.elapsedSeconds });
+    }, TIMER_INTERVAL_MS);
   }
 
   function stopTimer() {
     // TODO (5):
     //   - If state.timerId is not null, clearInterval and set timerId = null.
 
+    if (state.timerId !== null) {
+      clearInterval(state.timerId);
+      state.timerId = null;
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -196,6 +226,14 @@ export function createGameService(eventBus) {
     // IMPORTANT: emit 'game:started' BEFORE starting the timer, so the UI
     // has the board on-screen before the first tick arrives.
 
+    stopTimer();
+    state         = createInitialState();
+    state.cards   = buildDeck();
+    state.status  = 'playing';
+
+    // Emit before starting the timer so the board is rendered first
+    eventBus.emit('game:started', { cards: state.cards, totalPairs: TOTAL_PAIRS });
+    startTimer();
   }
 
   /**
@@ -251,6 +289,75 @@ export function createGameService(eventBus) {
     //             'game:matchFailed' directly. Do not emit anything
     //             new from inside this timeout.
 
+    // STEP A — validate
+    if (state.status !== 'playing')      return;
+    if (state.isLocked)                  return;
+    if (state.secondPickId !== null)     return;
+
+    const card = getCardById(cardId);
+    if (!card)              return;
+    if (card.isFlipped)     return;
+    if (card.isMatched)     return;
+
+    // STEP B — flip the card
+    card.isFlipped = true;
+    eventBus.emit('game:cardFlipped', { cardId, symbol: card.symbol });
+
+    // STEP C — first or second pick?
+    if (state.firstPickId === null) {
+      // First pick — store and wait for second
+      state.firstPickId = cardId;
+      return;
+    }
+
+    // Second pick
+    state.secondPickId = cardId;
+    state.moves       += 1;
+    eventBus.emit('game:moveCountChanged', { moves: state.moves });
+
+    const firstId  = state.firstPickId;
+    const secondId = state.secondPickId;
+    const first    = getCardById(firstId);
+    const second   = getCardById(secondId);
+
+    if (first.symbol === second.symbol) {
+      // Match found
+      first.isMatched  = true;
+      second.isMatched = true;
+      state.matchedCount  += 2;
+      state.firstPickId    = null;
+      state.secondPickId   = null;
+
+      eventBus.emit('game:matchFound', {
+        firstId,
+        secondId,
+        matchedCount: state.matchedCount,
+      });
+
+      // Check win condition
+      if (state.matchedCount === TOTAL_CARDS) {
+        state.status = 'won';
+        stopTimer();
+        eventBus.emit('game:won', {
+          moves:          state.moves,
+          elapsedSeconds: state.elapsedSeconds,
+        });
+      }
+
+    } else {
+      // No match — lock the board and schedule flip-back
+      state.isLocked = true;
+      eventBus.emit('game:matchFailed', { firstId, secondId });
+
+      setTimeout(() => {
+        first.isFlipped    = false;
+        second.isFlipped   = false;
+        state.firstPickId  = null;
+        state.secondPickId = null;
+        state.isLocked     = false;
+        // No event emitted from inside this timeout — UI handles DOM via matchFailed
+      }, FLIP_BACK_DELAY_MS);
+    }
   }
 
   /**
@@ -260,7 +367,8 @@ export function createGameService(eventBus) {
    */
   function restart() {
     // TODO (8): call start(). That's it.
-
+    
+    start();
   }
 
   /**
